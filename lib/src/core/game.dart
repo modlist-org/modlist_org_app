@@ -62,9 +62,30 @@ abstract class Game {
   }
 
   String resolveModArchivePath(String archivePath, String gamePath) {
-    return archivePath
-        .replaceAll('\\', '/')
-        .replaceAll('__gamename__', getModArchiveGameName(gamePath));
+    final path = archivePath.replaceAll('\\', '/');
+    final dataDir = RegExp(r'^__gamename___Data(/|$)').firstMatch(path);
+    if (Platform.isMacOS && dataDir != null) {
+      // Unity on macOS keeps <Game>_Data inside the app bundle.
+      return p.posix.join(macOSDataPath(gamePath), path.substring(dataDir.end));
+    }
+    return path.replaceAll('__gamename__', getModArchiveGameName(gamePath));
+  }
+
+  /// `<App>.app/Contents/Resources/Data` relative to [gamePath]
+  /// (`Contents/Resources/Data` when [gamePath] is the bundle itself).
+  String macOSDataPath(String gamePath) {
+    const data = 'Contents/Resources/Data';
+    if (Directory(p.join(gamePath, data)).existsSync()) return data;
+    try {
+      for (final entity in Directory(gamePath).listSync()) {
+        if (entity is Directory &&
+            entity.path.endsWith('.app') &&
+            Directory(p.join(entity.path, data)).existsSync()) {
+          return '${p.basename(entity.path)}/$data';
+        }
+      }
+    } catch (_) {}
+    return '${getPlatformExeName()}/$data';
   }
 
   bool isModArchiveGameRootPath(String archivePath) {

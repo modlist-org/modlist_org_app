@@ -1,128 +1,180 @@
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
 
-import 'src/core/background_service.dart';
-import 'src/ui/main_layout.dart';
-import 'src/ui/theme.dart';
+import 'migrator.dart';
 
-void main(List<String> args) async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-
-  String? initialDeepLink;
-  for (final arg in args) {
-    if (arg.startsWith('modlist://')) {
-      initialDeepLink = arg;
-      break;
-    }
-  }
-
-  // 이미 실행 중이면 그쪽 창을 띄우고(딥링크 전달) 종료
-  if (await BackgroundService.instance.forwardToRunningInstance(args)) {
-    exit(0);
-  }
-  await BackgroundService.instance.init(args);
-
-  // await clearFontCache(); for debug
-
-  await Future.wait([
-    _loadSuitFont(),
-    _loadNotoSansSC(),
-  ]);
-
-  runApp(ModlistApp(initialDeepLink: initialDeepLink));
+  runApp(const NeoUmmMigratorApp());
 }
 
-/*
-Future<void> clearFontCache() async {
-  final dir = await getApplicationSupportDirectory();
-  final cacheDir = Directory('${dir.path}/fonts');
-
-  if (await cacheDir.exists()) {
-    await cacheDir.delete(recursive: true);
-  }
-}
-*/
-
-Future<Uint8List> _getCachedFont(String url) async {
-  final dir = await getApplicationSupportDirectory();
-
-  final fileName = md5.convert(url.codeUnits).toString();
-  final file = File('${dir.path}/fonts/$fileName.ttf');
-
-  if (!await file.exists()) {
-    await file.parent.create(recursive: true);
-
-    final response = await http
-        .get(Uri.parse(url))
-        .timeout(const Duration(seconds: 12));
-
-    if (response.statusCode != 200) {
-      throw Exception('Font download failed: $url (${response.statusCode})');
-    }
-
-    await file.writeAsBytes(response.bodyBytes);
-  }
-
-  return await file.readAsBytes();
-}
-
-Future<void> _loadFont(
-  String family,
-  List<String> urls,
-) async {
-  try {
-    final loader = FontLoader(family);
-
-    for (final url in urls) {
-      try {
-        final bytes = await _getCachedFont(url);
-
-        loader.addFont(
-          Future.value(
-            ByteData.view(bytes.buffer),
-          ),
-        );
-      } catch (e) {
-        debugPrint('[FONT SKIP] $url -> $e');
-      }
-    }
-
-    await loader.load();
-  } catch (e, stackTrace) {
-    debugPrint('[FONT LOADER FAIL] $family');
-    debugPrint(e.toString());
-    debugPrintStack(stackTrace: stackTrace);
-  }
-}
-
-Future<void> _loadSuitFont() {
-  return _loadFont('SUIT', [
-    'https://cdn.jsdelivr.net/gh/sun-typeface/SUIT@2/fonts/variable/ttf/SUIT-Variable.ttf',
-  ]);
-}
-
-Future<void> _loadNotoSansSC() {
-  return _loadFont('NotoSansSC', [
-    'https://cdn.jsdelivr.net/gh/notofonts/noto-cjk/Sans/Variable/TTF/Subset/NotoSansSC-VF.ttf',
-  ]);
-}
-
-class ModlistApp extends StatelessWidget {
-  final String? initialDeepLink;
-  const ModlistApp({super.key, this.initialDeepLink});
+class NeoUmmMigratorApp extends StatelessWidget {
+  const NeoUmmMigratorApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'modlist.org app',
+      title: 'NeoUMM Migrator',
       debugShowCheckedModeBanner: false,
-      theme: buildAppTheme(),
-      home: MainLayout(initialDeepLink: initialDeepLink),
+      theme: ThemeData(
+        brightness: Brightness.dark,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF7C8CFF),
+          brightness: Brightness.dark,
+        ),
+        useMaterial3: true,
+      ),
+      home: const MigratorScreen(),
+    );
+  }
+}
+
+class MigratorScreen extends StatefulWidget {
+  const MigratorScreen({super.key});
+
+  @override
+  State<MigratorScreen> createState() => _MigratorScreenState();
+}
+
+class _MigratorScreenState extends State<MigratorScreen> {
+  MigrationProgress _progress = const MigrationProgress(
+    phase: MigrationPhase.checking,
+    message: 'Checking latest NeoUMM release…',
+  );
+  bool _running = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _startMigration();
+  }
+
+  Future<void> _startMigration() async {
+    if (_running) return;
+    _running = true;
+    try {
+      await runMigration(
+        onUpdate: (progress) {
+          if (!mounted) return;
+          setState(() => _progress = progress);
+        },
+      );
+    } on MigrationException catch (e) {
+      _setFailure(e.message);
+    } on SocketException catch (e) {
+      _setFailure('Network error: ${e.message}');
+    } catch (e) {
+      _setFailure(e.toString());
+    } finally {
+      _running = false;
+    }
+  }
+
+  void _setFailure(String error) {
+    if (!mounted) return;
+    setState(() {
+      _progress = MigrationProgress(
+        phase: MigrationPhase.failed,
+        message: 'Automatic migration failed.',
+        error: error,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isFailed = _progress.phase == MigrationPhase.failed;
+
+    return Scaffold(
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Migrating to NeoUMM',
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'modlist.org app has moved to NeoUMM. Downloading and launching the latest version.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Text(_progress.message, style: theme.textTheme.bodyMedium),
+                const SizedBox(height: 12),
+                if (!isFailed)
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: _progress.fraction,
+                      minHeight: 6,
+                    ),
+                  ),
+                if (isFailed && _progress.error != null) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.errorContainer.withValues(
+                        alpha: 0.35,
+                      ),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: SelectableText(
+                      _progress.error!,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton.icon(
+                      onPressed: _startMigration,
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('Retry'),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    Text(
+                      'Manual download: ',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => openExternalUrl(neoUmmFallbackUrl),
+                      child: const Text(neoUmmFallbackUrl),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

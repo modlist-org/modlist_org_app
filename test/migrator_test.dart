@@ -44,10 +44,14 @@ void main() {
     };
 
     test('selects expected asset for every supported OS/arch', () {
-      expect(
-        selectReleaseAsset(sampleRelease, TargetOs.windows, TargetArch.x64).name,
-        'neoumm-installer-windows-x64.exe',
+      final winFallback = selectReleaseAsset(
+        sampleRelease,
+        TargetOs.windows,
+        TargetArch.x64,
       );
+      expect(winFallback.name, 'neoumm-installer-windows-x64.exe');
+      expect(winFallback.isWindowsSetup, isFalse);
+
       expect(
         selectReleaseAsset(sampleRelease, TargetOs.linux, TargetArch.x64).name,
         'neoumm-installer-linux-x64',
@@ -60,6 +64,30 @@ void main() {
         selectReleaseAsset(sampleRelease, TargetOs.macos, TargetArch.x64).name,
         'neoumm-installer-macos-x64',
       );
+    });
+
+    test('prefers NeoUMM-Setup-windows-x64.exe over portable exe on Windows', () {
+      final releaseWithSetup = <String, dynamic>{
+        'tag_name': 'v26.0.3',
+        'assets': [
+          ...(sampleRelease['assets'] as List),
+          {
+            'name': 'NeoUMM-Setup-windows-x64.exe',
+            'browser_download_url':
+                'https://github.com/modlist-org/NeoUMM/releases/download/v26.0.3/NeoUMM-Setup-windows-x64.exe',
+            'digest': validDigest,
+            'size': 56000000,
+          },
+        ],
+      };
+
+      final selected = selectReleaseAsset(
+        releaseWithSetup,
+        TargetOs.windows,
+        TargetArch.x64,
+      );
+      expect(selected.name, 'NeoUMM-Setup-windows-x64.exe');
+      expect(selected.isWindowsSetup, isTrue);
     });
 
     test('rejects unsupported OS/arch combinations', () {

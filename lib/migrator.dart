@@ -8,6 +8,8 @@ const String neoUmmLatestReleaseUrl =
     'https://api.github.com/repos/modlist-org/NeoUMM/releases/latest';
 const String neoUmmFallbackUrl = 'https://neoumm.modlist.org';
 const String migratorUserAgent = 'modlist-org-migrator/0.9.0';
+const String windowsSetupAssetName = 'NeoUMM-Setup-windows-x64.exe';
+const String windowsInstalledExecutableName = 'neoumm-installer.exe';
 
 enum TargetOs { windows, linux, macos }
 
@@ -57,15 +59,20 @@ class ReleaseAsset {
     required this.expectedSha256,
     this.size,
   });
+
+  bool get isWindowsSetup => name == windowsSetupAssetName;
 }
 
-String? expectedAssetName(TargetOs os, TargetArch arch) {
+List<String> expectedAssetNames(TargetOs os, TargetArch arch) {
   return switch ((os, arch)) {
-    (TargetOs.windows, TargetArch.x64) => 'neoumm-installer-windows-x64.exe',
-    (TargetOs.linux, TargetArch.x64) => 'neoumm-installer-linux-x64',
-    (TargetOs.macos, TargetArch.arm64) => 'neoumm-installer-macos-arm64',
-    (TargetOs.macos, TargetArch.x64) => 'neoumm-installer-macos-x64',
-    _ => null,
+    (TargetOs.windows, TargetArch.x64) => const [
+      windowsSetupAssetName,
+      'neoumm-installer-windows-x64.exe',
+    ],
+    (TargetOs.linux, TargetArch.x64) => const ['neoumm-installer-linux-x64'],
+    (TargetOs.macos, TargetArch.arm64) => const ['neoumm-installer-macos-arm64'],
+    (TargetOs.macos, TargetArch.x64) => const ['neoumm-installer-macos-x64'],
+    _ => const [],
   };
 }
 
@@ -236,8 +243,8 @@ ReleaseAsset selectReleaseAsset(
   TargetOs os,
   TargetArch arch,
 ) {
-  final targetName = expectedAssetName(os, arch);
-  if (targetName == null) {
+  final candidates = expectedAssetNames(os, arch);
+  if (candidates.isEmpty) {
     throw MigrationException(
       'No NeoUMM installer available for ${os.name} (${arch.name}).',
     );
@@ -248,15 +255,22 @@ ReleaseAsset selectReleaseAsset(
     throw const MigrationException('Release metadata is missing assets.');
   }
 
+  String? targetName;
   Map<String, dynamic>? matched;
-  for (final item in assets) {
-    if (item is Map && item['name'] == targetName) {
-      matched = item.cast<String, dynamic>();
-      break;
+  for (final candidate in candidates) {
+    for (final item in assets) {
+      if (item is Map && item['name'] == candidate) {
+        targetName = candidate;
+        matched = item.cast<String, dynamic>();
+        break;
+      }
     }
+    if (matched != null) break;
   }
-  if (matched == null) {
-    throw MigrationException('Release asset "$targetName" was not found.');
+  if (matched == null || targetName == null) {
+    throw MigrationException(
+      'Release asset "${candidates.first}" was not found.',
+    );
   }
 
   final rawUrl = matched['browser_download_url'];
@@ -485,10 +499,12 @@ Future<void> runMigration({
   final releaseJson = await fetchLatestReleaseJson(releaseUri: releaseUri);
   final asset = selectReleaseAsset(releaseJson, os, arch);
 
+  final downloadDir =
+      asset.isWindowsSetup ? Directory.systemTemp.path : installDir;
   var lastNotifyMs = 0;
-  final installedFile = await downloadAndVerifyAsset(
+  final downloadedFile = await downloadAndVerifyAsset(
     asset: asset,
-    installDir: installDir,
+    installDir: downloadDir,
     os: os,
     onProgress: (received, total) {
       final now = DateTime.now().millisecondsSinceEpoch;
@@ -519,19 +535,64 @@ Future<void> runMigration({
     },
   );
 
-  onUpdate(
-    const MigrationProgress(
-      phase: MigrationPhase.launching,
-      message: 'Launching NeoUMM…',
-    ),
-  );
+  if (asset.isWindowsSetup) {
+    onUpdate(
+      const MigrationProgress(
+        phase: MigrationPhase.launching,
+        message: 'Installing NeoUMM…',
+      ),
+    );
+    try {
+      final installResult = await Process.run(
+        downloadedFile.path,
+        const ['/S'],
+      );
+      if (installResult.exitCode != 0) {
+        throw MigrationException(
+          'NeoUMM installer failed (exit ${installResult.exitCode}).',
+        );
+      }
+    } finally {
+      try {
+        if (await downloadedFile.exists()) {
+          await downloadedFile.delete();
+        }
+      } catch (_) {}
+    }
 
-  await Process.start(
-    installedFile.path,
-    const [],
-    workingDirectory: installDir,
-    mode: ProcessStartMode.detached,
-  );
+    // NSIS silent mode (/S) skips MUI_FINISHPAGE_RUN, so launch the installed binary directly.
+    final installedExe = File(
+      p.windows.join(installDir, windowsInstalledExecutableName),
+    );
+    if (await installedExe.exists()) {
+      onUpdate(
+        const MigrationProgress(
+          phase: MigrationPhase.launching,
+          message: 'Launching NeoUMM…',
+        ),
+      );
+      await Process.start(
+        installedExe.path,
+        const [],
+        workingDirectory: installDir,
+        mode: ProcessStartMode.detached,
+      );
+    }
+  } else {
+    onUpdate(
+      const MigrationProgress(
+        phase: MigrationPhase.launching,
+        message: 'Launching NeoUMM…',
+      ),
+    );
+
+    await Process.start(
+      downloadedFile.path,
+      const [],
+      workingDirectory: installDir,
+      mode: ProcessStartMode.detached,
+    );
+  }
 
   await triggerWindowsUninstallBestEffort(Platform.resolvedExecutable);
 
